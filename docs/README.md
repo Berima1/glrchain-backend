@@ -26,6 +26,7 @@ This directory is the auditable project record. Each document must distinguish i
 
 ## Quality and release
 
+- [CI and review workflow](CI_AND_REVIEW_WORKFLOW.md)
 - [Testing and release procedure](TESTING_AND_RELEASE.md)
 - [Release gates](RELEASE_GATES.md)
 - [Engineering work log](WORK_LOG.md)
