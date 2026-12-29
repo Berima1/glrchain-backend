@@ -81,15 +81,48 @@ jobs:
       - name: Build API container
         run: docker build --pull --tag glrchain-backend:ci .
 
-      - name: Scan API container for high and critical vulnerabilities
+      - name: Scan API container vulnerability inventory
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           image-ref: glrchain-backend:ci
-          format: table
-          exit-code: "1"
+          format: json
+          output: trivy-results.json
+          exit-code: "0"
           ignore-unfixed: true
           vuln-type: os,library
           severity: HIGH,CRITICAL
+
+      - name: Block on HIGH or CRITICAL container vulnerabilities
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report = json.loads(Path("trivy-results.json").read_text(encoding="utf-8"))
+          findings = []
+          for result in report.get("Results", []):
+              for item in result.get("Vulnerabilities") or []:
+                  severity = str(item.get("Severity", "UNKNOWN")).upper()
+                  if severity in {"HIGH", "CRITICAL"}:
+                      findings.append({
+                          "target": result.get("Target"),
+                          "type": result.get("Type"),
+                          "package": item.get("PkgName"),
+                          "installed": item.get("InstalledVersion"),
+                          "fixed": item.get("FixedVersion"),
+                          "vulnerability": item.get("VulnerabilityID"),
+                          "path": item.get("PkgPath") or item.get("PkgID"),
+                          "severity": severity,
+                          "title": item.get("Title"),
+                      })
+
+          for finding in findings:
+              print(json.dumps(finding, sort_keys=True))
+          print(f"High/critical container findings: {len(findings)}")
+          sys.exit(1 if findings else 0)
+          PY
 
   dependency-audit:
     name: Dependency vulnerability audit
@@ -161,7 +194,36 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Scan full repository history for exposed secrets
-        run: gitleaks git --redact --exit-code 1 --log-opts="--all" .
+        shell: bash
+        run: |
+          set +e
+          gitleaks git --redact --exit-code 1 \
+            --report-format json \
+            --report-path "$RUNNER_TEMP/gitleaks-report.json" \
+            --log-opts="--all" .
+          scan_status=$?
+          set -e
+
+          # Print only redacted finding metadata. Never print Match or Secret.
+          python - "$RUNNER_TEMP/gitleaks-report.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report_path = Path(sys.argv[1])
+          findings = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else []
+          safe_fields = (
+              "RuleID", "Description", "File", "SymlinkFile",
+              "StartLine", "EndLine", "Commit", "Author", "Email",
+              "Date", "Fingerprint", "Tags",
+          )
+          for finding in findings:
+              safe = {field: finding.get(field) for field in safe_fields if finding.get(field) is not None}
+              print(json.dumps(safe, sort_keys=True))
+          print(f"Redacted secret-scan findings: {len(findings)}")
+          PY
+
+          exit "$scan_status"
 
   codeql:
     name: CodeQL security analysis
