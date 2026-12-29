@@ -109,4 +109,4 @@ These are design and governance artefacts, not evidence that GCP resources, the 
 
 ### Validation still required
 
-The new verified-email change and tests have not yet been verified by CI at the latest branch head. Opening a draft pull request will trigger the repository's configured CI; its result must be checked against the exact resulting commit SHA before claiming success.
+The new verified-email change and tests have not yet been verified by CI at the latest branch head. PR #2 targets the foundation branch, while the current CI workflow only runs pull-request checks when the base branch is `main`; therefore no automatic CI run was created for this stacked PR. The CI trigger must be deliberately extended or an equivalent validation run must be arranged before claiming success. Do not treat the earlier PR #1 green run as validation of these changes.
