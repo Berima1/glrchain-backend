@@ -28,6 +28,8 @@ The workflow currently defines these jobs:
 
 Third-party GitHub Actions in this workflow are pinned to full commit SHAs rather than movable major-version tags. When updating an action, verify the intended release and its commit SHA, review its permissions and update this document/work log.
 
+The workflow concurrency group is isolated by PR/ref and commit SHA. This prevents a slow cancelled dependency-resolution process from holding a newer head in the same pending group. Avoid repeated speculative commits while a full run is active; every new commit still requires its own final green check.
+
 ### What green CI means
 
 Green CI means only that the configured automated checks passed for the exact commit SHA and workflow version. It does not prove:
@@ -51,6 +53,17 @@ Use this sequence for every material change:
 6. **Re-verify:** after each fix, rerun the full required workflow against the new head SHA. Confirm the aggregate `required-quality-gates` check is successful on that SHA.
 7. **Confirm:** perform a final human review of the PR diff, CI SHA, migration/rollback impact, documentation and release boundary. For authentication, cryptography, migrations, evidence or privileged-role changes, obtain a second independent reviewer when one is available.
 8. **Merge:** merge only after required checks are green, all review conversations are resolved, the owner approves the exact diff and no production action is implied by the merge. Deploy separately through an explicitly approved release procedure.
+
+## Secret-scan exception register
+
+The only current Gitleaks ignore entry is in the root `.gitleaksignore` file:
+
+- Fingerprint: `9bdfdc7e628b8f494d4f2785c3ba98793ba63802:tests/test_api.py:generic-api-key:20`.
+- Reason: this historical match was a fixed password fixture assigned inside a local FastAPI `TestClient` helper and used only to register/sign in a synthetic test account. It was not sent to Firebase or any external service.
+- Remediation: the current test now generates a unique per-test password at runtime, so the fixed literal will not be reintroduced.
+- Scope: one exact historical finding only. The ignore does not disable the generic API key rule, the file, or the test directory. Any different fingerprint remains blocking.
+
+Do not add a broad test-path or generic-rule allowlist. If a future finding may be a real credential, verify its ownership and revoke/rotate it before considering any ignore entry.
 
 ## Recommended protection for `main`
 
