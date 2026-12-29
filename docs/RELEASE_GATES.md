@@ -2,16 +2,20 @@
 
 **Current disposition:** do not approve national production use based on the foundation PR alone.
 
-Every gate must have an evidence link, the commit/environment tested, reviewer, date, result and follow-up issue if incomplete.
+Every gate must have an evidence link, the exact commit/environment tested, reviewer, date, result and follow-up issue if incomplete. See [CI and Review Workflow](CI_AND_REVIEW_WORKFLOW.md) for the source-control and automated gate procedure.
 
 ## Gate 1 — Source and build integrity
 
-- [ ] Protected main branch and reviewed pull request
+- [ ] `main` is protected by a branch ruleset; direct pushes and force pushes are blocked
+- [ ] Changes are delivered through a reviewed pull request
+- [ ] The `required-quality-gates` status check is required on `main`
 - [ ] Latest required CI checks pass for the exact release commit
-- [ ] Container build succeeds and image digest is recorded
-- [ ] Dependency and container vulnerability scan reviewed
-- [ ] No credentials, private keys, personal data or real evidence in repository history
-- [ ] Reproducible build/deployment inputs recorded
+- [ ] API tests, PostgreSQL/PostGIS migrations, Ruff and compilation pass
+- [ ] Dependency audits pass for API, development, worker and ML requirement sets
+- [ ] Bandit, Gitleaks and CodeQL findings are reviewed and resolved or formally risk-accepted
+- [ ] Container build succeeds and Trivy reports no unaccepted HIGH/CRITICAL vulnerabilities
+- [ ] No credentials, private keys, personal data or real evidence are present in repository history
+- [ ] Reproducible build/deployment inputs are recorded
 
 ## Gate 2 — Identity and access control
 
