@@ -2,10 +2,7 @@ name: GLRChain CI and Security Gates
 
 on:
   push:
-    branches:
-      - main
-      - "foundation/**"
-      - "architecture/**"
+    branches: [main]
   # No base-branch filter: stacked PRs must receive the same checks.
   pull_request:
   merge_group:
