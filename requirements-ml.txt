@@ -6,3 +6,4 @@ torchvision
 segmentation-models-pytorch
 albumentations
 scipy>=1.11,<2.0
+Pillow>=13.1.0,<14.0
