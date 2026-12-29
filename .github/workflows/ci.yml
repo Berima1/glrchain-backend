@@ -12,8 +12,10 @@ on:
 permissions:
   contents: read
 
+# Isolate each commit's check run. A cancelled dependency resolver can take
+# time to exit; it must not keep a newer PR head stuck in the same pending group.
 concurrency:
-  group: glrchain-ci-${{ github.event.pull_request.number || github.ref }}
+  group: glrchain-ci-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
