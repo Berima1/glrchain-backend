@@ -10,7 +10,7 @@ import rasterio
 from rasterio.transform import from_origin
 from rasterio.warp import transform as transform_coords
 
-from pipeline.prepare_s2_stack import prepare_s2_stack
+from pipeline.prepare_s2_stack import _read_product_metadata, prepare_s2_stack
 
 QUANTIFICATION = 10_000
 OFFSETS = {"B02": -1_000, "B04": -1_000, "B08": -1_000, "B11": -1_000, "B12": -1_000}
@@ -81,6 +81,27 @@ def _make_source_bands(tmp_path: Path) -> dict[str, Path]:
         pixel_size=20,
     )
     return paths
+
+
+
+def test_rejects_dtd_and_entity_declarations_in_product_xml(tmp_path: Path) -> None:
+    metadata = tmp_path / "unsafe_metadata.xml"
+    metadata.write_text(
+        """<?xml version="1.0"?>
+<!DOCTYPE Level2A [
+  <!ENTITY injected "expanded-entity">
+]>
+<Level2A>
+  <PRODUCT_URI>&injected;</PRODUCT_URI>
+  <PROCESSING_BASELINE>05.13</PROCESSING_BASELINE>
+</Level2A>
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="not valid safe XML"):
+        _read_product_metadata(metadata)
+
 
 
 def test_prepares_tagged_twenty_metre_stack_and_hash_manifest(tmp_path: Path) -> None:
