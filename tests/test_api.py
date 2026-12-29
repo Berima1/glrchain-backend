@@ -25,7 +25,7 @@ def client():
 
 def _create_account(client: TestClient) -> tuple[str, str]:
     username = "test_" + uuid4().hex[:20]
-    password = "Strong-CI-passphrase-1"
+    password = f"TestOnly-{uuid4().hex}-A1!"
     registration = client.post(
         "/auth/register",
         json={"username": username, "password": password, "role": "admin"},
