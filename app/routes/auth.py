@@ -61,6 +61,16 @@ async def _verify_firebase_token(token: str) -> dict:
     )
 
 
+def _require_verified_firebase_email(identity: dict) -> None:
+    """Require a verified email claim for the currently enabled email/password provider."""
+    email = identity.get("email")
+    if identity.get("email_verified") is not True or not isinstance(email, str) or not email.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A verified email address is required to access GLRChain.",
+        )
+
+
 async def get_firebase_identity(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict:
@@ -83,6 +93,7 @@ async def get_firebase_identity(
             detail="The Firebase ID token is invalid, expired, or revoked.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _require_verified_firebase_email(decoded)
     if not isinstance(decoded.get("uid"), str) or not decoded["uid"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="The Firebase token has no user identity.")
     return decoded
@@ -242,6 +253,7 @@ async def get_current_user(
             decoded = await _verify_firebase_token(credentials.credentials)
         except Exception:
             raise unauthorized
+        _require_verified_firebase_email(decoded)
         uid = decoded.get("uid")
         if not isinstance(uid, str) or not uid:
             raise unauthorized

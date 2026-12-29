@@ -1,57 +1,100 @@
 # GLRChain Architecture
 
-**Status:** Target architecture plus current implementation notes  
-**Authoritative repository:** `Berima1/glrchain-backend`
+**Status:** Firestore target architecture approved for migration design; current application code still uses SQLAlchemy/PostgreSQL until the migration is implemented and accepted.  
+**Authoritative repository:** `Berima1/glrchain-backend`  
+**Decision:** ADR-006 in [DECISION_LOG.md](DECISION_LOG.md) supersedes the provisional PostgreSQL-primary ADR-003.
 
-## Architectural choice
+## 1. Service boundaries
 
 Use each service for a clear purpose:
 
-- **Cloud Run service:** stateless HTTPS API. It must not depend on container-local files for durable data.
-- **Cloud SQL for PostgreSQL with PostGIS:** authoritative relational records, report workflow, users/roles, evidence metadata, audit chain, and future parcel/incident geometries. Cloud SQL documents support for PostGIS across PostgreSQL major versions: [supported PostgreSQL extensions](https://docs.cloud.google.com/sql/docs/postgres/extensions).
-- **Private Cloud Storage bucket:** raw evidence objects, with public access prevention and bucket-level IAM. The database stores object names, file size, content type, uploader, report association, and digest—not public object URLs.
-- **Firebase Authentication:** client sign-in and identity. The API verifies Firebase ID tokens server-side and maps a verified Firebase UID to a GLRChain profile. See [Firebase ID-token verification](https://firebase.google.com/docs/auth/admin/verify-id-tokens).
-- **Secret Manager:** persistent report encryption key, database connection strings, JWT compatibility secret where needed, and other credentials. Use least privilege and pinned secret versions for deployment; see [Secret Manager best practices](https://docs.cloud.google.com/secret-manager/docs/best-practices).
-- **Cloud Logging/Monitoring:** service logs, deployment events, error rates, health, and alerts. Export security/audit records to a separately controlled sink as part of the production design.
-- **Cloud Run Jobs (future geospatial worker):** scheduled or queued satellite processing, with persistent checkpoints and idempotent job IDs. See [Cloud Run Jobs retry/checkpoint guidance](https://docs.cloud.google.com/run/docs/jobs-retries).
-- **Firestore (optional, not authoritative):** may support realtime user-facing status or low-risk operational notifications after a consistency policy is defined. Do not duplicate official report, evidence, parcel, or audit records as independent writable records.
+- **Firebase Authentication:** client sign-in and identity. The API verifies Firebase ID tokens server-side, checks revocation, requires verified email for the currently enabled Email/Password provider, then resolves the Firebase UID to a GLRChain profile. Firebase identity does not itself grant GLRChain staff roles. See [Firebase ID-token verification](https://firebase.google.com/docs/auth/admin/verify-id-tokens).
+- **FastAPI API:** trusted server-side boundary for authentication checks, current profile/role lookup, authorization, validation, report and evidence workflows, audit append, rate limiting and administrative operations. Clients must not write sensitive application records directly to Firestore.
+- **Cloud Firestore Standard / Native mode:** target primary store for operational application profiles, reports, workflow state, evidence metadata and application audit events. The dedicated project database is `glrchain/(default)` in `africa-south1`. Firestore is provisioned, but no Firestore repository adapter is implemented yet.
+- **Private Google Cloud Storage bucket:** raw evidence objects and large derived geospatial artefacts. Store object references, generation, size, media type, provenance and digest in Firestore—not the raw files or public object URLs.
+- **Cloud Run service:** intended stateless HTTPS API host, subject to separate project billing, region, service identity and deployment approval. The existing deployment workflow still targets Cloud SQL/Alembic and is not a Firestore deployment workflow.
+- **Secret Manager / workload identity:** persistent report encryption keys and runtime configuration; use application default credentials / service identity rather than service-account JSON keys embedded in a client, repository or phone. Pin and review secret versions.
+- **Cloud Logging / independent retention:** operational and security records. Export audit/security records to a separately administered retention boundary for independent assurance.
+- **Geospatial processing and spatial query:** keep satellite rasters, large masks and large GeoJSON in object storage. Firestore is not a raster engine or a full PostGIS replacement. If parcel geometry, spatial joins, topology or large polygon queries are required, separately assess a purpose-built spatial store/processor and define one authoritative ownership boundary before provisioning it.
 
-## Request and evidence flow
+## 2. Current implementation versus target
+
+### Current repository implementation (foundation branch)
+
+- Async SQLAlchemy engine/session and relational models are still in use.
+- Alembic revisions currently define users, reports, evidence metadata, audit events and Firebase UID mapping.
+- Firebase Authentication tokens are verified by the Admin SDK with revocation checking; user profiles and roles are still loaded from SQL.
+- Evidence bytes are handled by the Google Cloud Storage client; metadata is written to SQL.
+- The current audit chain uses a relational singleton audit-head row and `SELECT ... FOR UPDATE`.
+- Current CI still uses PostgreSQL/PostGIS and Alembic.
+
+### Target after migration acceptance
+
+- Firestore becomes the system of record for operational application profiles, reports, workflow state, evidence metadata and application audit events.
+- FastAPI remains the only intended application data-access path.
+- Firestore client Security Rules remain deny-all while client direct access is not an approved requirement.
+- Private Cloud Storage continues to hold evidence bytes and large geospatial artefacts.
+- Any residual spatial database or processing service is limited to explicitly justified geospatial functions; it must not become a conflicting writable copy of operational reports or users.
+
+See [Firestore Migration Plan](FIRESTORE_MIGRATION_PLAN.md) for the proposed collections, queries/indexes, transaction patterns, identity and legacy data mapping, staged rollout and acceptance gates.
+
+## 3. Authentication and request flow
 
 1. A client signs in through Firebase Authentication and sends a Firebase ID token over HTTPS.
-2. The API verifies the token (including revocation where supported), resolves the Firebase UID to a GLRChain profile, then checks the profile's current database role.
-3. A new report's description and human-readable location are encrypted with the configured report key before insertion. The report row, owner/status fields, and audit event are committed in one database transaction.
-4. Evidence is checked for allowed file signature and size, then uploaded to private Cloud Storage with a SHA-256 metadata field and a create-only generation precondition.
-5. Evidence metadata and its audit event are committed to PostgreSQL. If this transaction fails, the API attempts to delete the uploaded object; production operations must also monitor and clean up any orphaned object if compensation itself fails.
-6. On evidence download, the API authorises access, retrieves the private object, recomputes SHA-256, rejects a digest mismatch, logs the access event, and returns it as an attachment with `no-store` and `nosniff` headers.
+2. The API verifies the token, including revocation checking, and requires `email_verified == true` for the currently enabled Email/Password provider.
+3. The API resolves the Firebase UID to a server-managed GLRChain profile and loads the current role and account status from the authoritative application store.
+4. Public profile provisioning can create only an ordinary `user` role. Administrative or validator roles require a controlled, separately audited process.
+5. The API authorizes the requested report/evidence operation against the current profile and resource ownership.
+6. Firestore access from the server uses Google Application Default Credentials and least-privilege IAM. Firebase Admin/server libraries bypass Firestore Security Rules; the rules themselves are not an IAM substitute. See [Firestore server client libraries](https://firebase.google.com/docs/firestore/client/libraries).
 
-The database transaction and Cloud Storage upload are not one distributed atomic transaction. That limitation is explicit and requires orphan monitoring, retry-safe operations, and tested recovery procedures.
+The verified-email guard has been added to the Firebase auth path in the migration review branch; it is not yet merged. Future sign-in providers without an email claim require an explicit policy decision before enabling them.
 
-## Audit trail
+## 4. Report and evidence flow
 
-The application creates ordered audit events in the same transaction as relevant record mutations. Each event includes a canonical payload, the previous event hash, and its own SHA-256 hash. A singleton audit-head row is locked during append on PostgreSQL so normal concurrent API writes serialise the chain.
+1. Validate and authorize the report submission.
+2. Encrypt sensitive report description and location fields using the configured, persistent encryption key and record the key version.
+3. Write the report and its audit event atomically in the authoritative application store.
+4. For evidence, validate file signature and size, calculate SHA-256, and upload the bytes to a private Cloud Storage object using a create-only generation precondition.
+5. Persist evidence metadata (including object generation, digest, size, media type, uploader and parent report) with its audit event.
+6. Because Cloud Storage and Firestore do not share a distributed transaction, implement compensating deletion of the exact uploaded generation if metadata/audit persistence fails, plus a monitored orphan-reconciliation process.
+7. On download, authorize access, retrieve the expected object generation, recompute SHA-256, reject mismatches, log the access event, and return an attachment with `no-store` and `nosniff` headers.
 
-The chain is **tamper-evident, not immutable**. A sufficiently privileged database operator could rewrite all events and the head. Independent assurance therefore requires exporting audit events to a separately administered logging/retention system and regularly verifying them there as well. The application endpoint `GET /admin/audit/verify` only verifies the chain currently present in the database.
+The current Cloud Storage integration and compensation behavior are implemented against SQL metadata. The equivalent Firestore adapter path remains to be implemented and tested with the Firestore Emulator and a real private staging bucket before migration acceptance.
 
-## Geospatial processing flow (offline screening implemented; cloud integration pending)
+## 5. Audit trail
 
-1. Record the satellite source/product ID, acquisition time, scene footprint, processing level, projection, source checksum, cloud/quality flags, and licence/usage metadata.
-2. Harmonise and align time-separated observations; reject misaligned or low-quality inputs.
-3. Calculate documented optical/SAR change features. The input/outputs and algorithm version must be deterministic and reproducible.
-4. Produce georeferenced polygons in a documented CRS, store them in PostGIS, and attach confidence/quality reasons rather than only a single opaque score.
-5. Compare candidates with available licences/protected-area/waterway layers only where those source datasets are authorised, dated, and provenance-tracked.
-6. Route candidates to an authorised human review queue. Record reviewer, outcome, reason, timestamps, evidence, and any escalation separately from model output.
-7. Validate against a Ghana-relevant labelled dataset and publish false-positive/false-negative rates, coverage gaps, and model version before operational use.
+The current SQL implementation uses a singleton `AuditHead` row, serializes appends with a row lock, and hashes canonical event payloads. It is tamper-evident, not immutable: an administrator able to rewrite all events and the head can rewrite the chain.
 
-The offline Sentinel-2 L2A processing stage is implemented in `pipeline/eo_change.py`: it validates a documented six-band, co-registered pair; applies the product's radiometric offsets and SCL quality masks; computes NDVI/BSI/NBR changes; screens pixels using explicitly provided thresholds; polygonises connected components; and writes GeoJSON plus hashed run metadata. It is tested with deterministic synthetic raster fixtures, not yet validated on real Ghana imagery. The stack-construction/catalog-acquisition step, durable worker orchestration, PostgreSQL/PostGIS candidate ingestion, Ghana-labeled model evaluation, and review workflow remain unimplemented. Fake score/transaction endpoints and inactive NBR/SAR/U-Net stubs were removed from active code paths; no blockchain anchoring endpoint is released.
+The Firestore migration plan proposes an atomic transaction that reads a head document, creates an event and updates the head with the associated record mutation. Firestore may retry transaction callbacks; callbacks must avoid network side effects and be safe to execute more than once. A single global head may become a contention point at higher write rates, so the initial design requires concurrency/load tests. Higher-throughput alternatives require partitioned chains and independently retained checkpoints.
 
-## Deployment topology
+Independent assurance requires export to a separately administered logging/retention system and regular verification. Do not describe the application hash chain, Firestore or blockchain anchoring as immutable without independent evidence.
 
-Use separate service identities for (a) API runtime, (b) database migration job, (c) geospatial processing job, and (d) GitHub Actions deployment. Limit database migration privileges to the migration identity; grant the runtime identity only its required DML access. Grant Cloud Storage access at the evidence bucket level, not project-wide where avoidable.
+## 6. Geospatial processing
 
-Keep Cloud Run, Cloud SQL, and the bucket in locations approved by the project's data-protection and operational requirements. Verify service availability, data-residency obligations, and cost before selecting a production region.
+1. Record satellite source/product ID, acquisition time, scene footprint, processing level, projection, source checksum, cloud/quality flags and licence/usage metadata.
+2. Harmonize and align time-separated observations; reject misaligned or low-quality inputs.
+3. Calculate documented optical/SAR change features. Inputs, outputs and algorithm version must be deterministic and reproducible.
+4. Keep source rasters, masks and large geospatial artefacts in object storage, with metadata and provenance references in the application store.
+5. Use a spatial database or specialist geospatial processing layer only where justified by real query requirements; do not force large polygon operations or raster data into Firestore documents.
+6. Route candidate observations to authorized human review. Record reviewer, outcome, rationale, timestamps, evidence and escalation separately from model output.
+7. Validate against a Ghana-relevant labelled dataset and publish false-positive/false-negative rates, coverage gaps and model version before operational use.
 
+The offline Sentinel-2 L2A processing stage in `pipeline/eo_change.py` is an offline screening component tested with deterministic synthetic raster fixtures. It has not been validated on real Ghana imagery. Stack acquisition/preparation, durable worker orchestration, application-store candidate ingestion, Ghana-specific threshold calibration, accuracy evaluation and human review workflow remain outstanding. These outputs are surface-change candidates only, not determinations of galamsey or illegality.
 
-## Historical data boundary
+Firestore geohash queries can support approximate point-radius lookup, but they return candidate matches that require distance filtering; they are not a substitute for full spatial joins/topology or raster processing. See [Firestore geo-query guidance](https://firebase.google.com/docs/firestore/solutions/geoqueries).
 
-The audit chain starts when the audit schema and application logging are introduced. Legacy report rows do not acquire authentic historical audit events retroactively. If an earlier deployment is migrated, record a clearly labelled baseline/import event and manifest digest; keep the historical gap explicit. The detailed procedure is in [Legacy Data Migration](LEGACY_DATA_MIGRATION.md).
+## 7. Deployment and data migration boundary
+
+- Keep the current SQL/Alembic implementation available until Firestore adapter tests, import tooling, backup/restore and rollback rehearsal pass.
+- Do not dual-write live report/user/evidence metadata independently to SQL and Firestore.
+- Inventory the actual source environment; do not assume the Render/PostgreSQL instance contains records or that database rows prove evidence bytes still exist.
+- If legacy data exists, take a protected backup, restore to isolated staging, map identities only through an approved proofing process, preserve encryption key versions, verify evidence hashes/object generations, preserve legacy audit history and rehearse an idempotent import.
+- If the source is empty, record verified emptiness rather than inventing a migration.
+- The existing `.github/workflows/deploy_cloud_run.yml` is Cloud SQL/PostgreSQL/Alembic-specific. Do not dispatch it for Firestore.
+- Keep all changes on a review branch and pull request. No merge, production deployment, billing upgrade or data cutover without the owner's explicit approval.
+
+Database location is fixed after creation. Before sensitive government or institutional records are stored in `africa-south1`, review applicable Ghanaian data-protection, institutional, cross-border processing and retention requirements.
+
+## 8. Historical data boundary
+
+The audit chain begins when the audit schema and application logging are introduced. Legacy report rows do not acquire authentic historical audit events retroactively. If an earlier deployment is migrated, record a clearly labelled baseline/import event and source manifest digest; preserve the historical audit gap explicitly. The migration plan details the process in [LEGACY_DATA_MIGRATION.md](LEGACY_DATA_MIGRATION.md).

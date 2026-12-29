@@ -6,6 +6,7 @@ This directory is the auditable project record. Each document must distinguish i
 
 - [Project status and limitations](PROJECT_STATUS_AND_LIMITATIONS.md)
 - [Architecture decision log](DECISION_LOG.md)
+- [Firestore migration plan](FIRESTORE_MIGRATION_PLAN.md)
 - [Data dictionary](DATA_DICTIONARY.md)
 
 ## Security and evidence
