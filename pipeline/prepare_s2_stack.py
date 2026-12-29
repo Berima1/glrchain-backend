@@ -14,7 +14,8 @@ import os
 import re
 import shutil
 import tempfile
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -67,9 +68,16 @@ def _read_product_metadata(metadata_path: Path) -> dict[str, Any]:
         raise FileNotFoundError(f"Product metadata XML does not exist: {metadata_path}")
     metadata_sha256 = _sha256_file(metadata_path)
     try:
-        root = ET.parse(metadata_path).getroot()
-    except ET.ParseError as exc:
-        raise ValueError(f"Product metadata is not valid XML: {metadata_path.name}") from exc
+        root = ET.parse(
+            metadata_path,
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        ).getroot()
+    except (ET.ParseError, DefusedXmlException) as exc:
+        raise ValueError(
+            f"Product metadata is not valid safe XML: {metadata_path.name}"
+        ) from exc
 
     product_id = _first_text(root, "PRODUCT_URI")
     if not product_id:
