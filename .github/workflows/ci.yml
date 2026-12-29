@@ -85,7 +85,7 @@ jobs:
         shell: bash
         run: |
           docker run --rm --entrypoint sh glrchain-backend:ci -c \
-            'find /usr/local/lib/python3.11/site-packages /usr/lib/python3/dist-packages -maxdepth 2 \( -name "setuptools-*.dist-info" -o -name "setuptools.egg-info" \) -print 2>/dev/null || true'
+            'find / -type d \( -iname "setuptools*.dist-info" -o -iname "setuptools*.egg-info" \) -not -path "/proc/*" -not -path "/sys/*" -not -path "/dev/*" -print 2>/dev/null || true'
           docker run --rm --entrypoint python glrchain-backend:ci -c \
             'import importlib.metadata as m; print([(d.version, str(getattr(d, "_path", ""))) for d in m.distributions() if (d.metadata.get("Name") or "").lower() == "setuptools"])'
 
@@ -122,6 +122,8 @@ jobs:
                           "fixed": item.get("FixedVersion"),
                           "vulnerability": item.get("VulnerabilityID"),
                           "path": item.get("PkgPath") or item.get("PkgID"),
+                          "package_identifier": item.get("PkgIdentifier"),
+                          "layer": item.get("Layer"),
                           "severity": severity,
                           "title": item.get("Title"),
                       })
