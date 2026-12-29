@@ -74,3 +74,31 @@ These documents intentionally distinguish code that exists from behaviour verifi
 The documentation set was expanded to include the central index, explicit release gates, threat model, evidence chain-of-custody requirements, data dictionary, and operations runbook. The PR description links to the review documents. The complete set is indexed in [docs/README.md](README.md).
 
 These are design and governance artefacts, not evidence that GCP resources, the satellite processing pipeline, or blockchain anchoring are deployed. The latest CI run must be checked against the final head SHA before any merge; a queued/pending run is not a pass.
+
+
+## 2026-12-29 — CI hardening and audit-to-merge workflow
+
+### Workflow changes on the foundation review branch
+
+- Removed the pull-request base-branch restriction so stacked pull requests are included in CI.
+- Added explicit PostgreSQL/PostGIS migration-head verification, `pip check`, strict pytest configuration and a container build with high/critical Trivy scanning.
+- Added pip-audit matrix coverage for API, development, worker and ML requirement sets.
+- Added Bandit medium/high-severity static security checks over `app` and `pipeline`.
+- Added Gitleaks over full Git history.
+- Added CodeQL security-extended and security-and-quality analysis for Python.
+- Pinned third-party GitHub Actions to full commit SHAs after resolving their current release tags.
+- Added aggregate `required-quality-gates` check. It fails if any required validation/security job fails, is cancelled or is skipped.
+- Avoided duplicate feature-branch push and PR runs; pull requests are the feature-branch validation path, while `main` remains checked on push.
+
+### Governance and review process
+
+- Added `docs/CI_AND_REVIEW_WORKFLOW.md` with the defined sequence: Define → Implement → Audit → Run CI → Fix → Re-verify → Confirm → Merge.
+- Updated testing/release guidance, release gates, security policy and docs index.
+- Repository Rulesets API returned an empty list on 2026-12-29. The connected integration could not read classic branch-protection settings (403), so classic protection status remains unverified. The owner must inspect Settings → Rules / Branches and configure `main` to require `required-quality-gates`, PR review and conversation resolution, and block force pushes/deletion.
+
+### Validation status
+
+- The new CI workflow has been committed on `foundation/production-hardening-2026-10` and is expected to run on the exact latest PR head.
+- The new scanners and container scan have not yet been evaluated against the new workflow. Their results must be inspected individually, findings fixed rather than suppressed, and the full workflow rerun against the final head SHA.
+- The Firestore architecture PR is stacked on this foundation branch; it must receive CI from the new no-base-filter PR workflow after its head is updated and checks are confirmed.
+- No merge to `main`, deployment, billing upgrade, Firestore data write, or migration cutover was performed.
