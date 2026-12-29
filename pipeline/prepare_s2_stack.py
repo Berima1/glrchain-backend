@@ -14,14 +14,14 @@ import os
 import re
 import shutil
 import tempfile
-from defusedxml import ElementTree as ET
-from defusedxml.common import DefusedXmlException
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import rasterio
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 from rasterio.enums import Resampling
 from rasterio.features import bounds as geometry_bounds
 from rasterio.features import geometry_mask
