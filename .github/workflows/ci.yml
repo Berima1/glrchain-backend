@@ -81,6 +81,14 @@ jobs:
       - name: Build API container
         run: docker build --pull --tag glrchain-backend:ci .
 
+      - name: Inspect setuptools distributions in the built image
+        shell: bash
+        run: |
+          docker run --rm --entrypoint sh glrchain-backend:ci -c \
+            'find /usr/local/lib/python3.11/site-packages /usr/lib/python3/dist-packages -maxdepth 2 \( -name "setuptools-*.dist-info" -o -name "setuptools.egg-info" \) -print 2>/dev/null || true'
+          docker run --rm --entrypoint python glrchain-backend:ci -c \
+            'import importlib.metadata as m; print([(d.version, str(getattr(d, "_path", ""))) for d in m.distributions() if (d.metadata.get("Name") or "").lower() == "setuptools"])'
+
       - name: Scan API container vulnerability inventory
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
