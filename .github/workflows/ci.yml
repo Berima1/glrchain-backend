@@ -198,6 +198,7 @@ jobs:
         run: |
           set +e
           gitleaks git --redact --exit-code 1 \
+            --gitleaks-ignore-path .gitleaksignore \
             --report-format json \
             --report-path "$RUNNER_TEMP/gitleaks-report.json" \
             --log-opts="--all" .
