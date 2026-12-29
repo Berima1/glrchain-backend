@@ -1,22 +1,29 @@
-name: GLRChain API CI
+name: GLRChain CI and Security Gates
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "foundation/**"
+      - "architecture/**"
+  # No base-branch filter: stacked PRs must receive the same checks.
   pull_request:
-    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: glrchain-api-ci-${{ github.event.pull_request.number || github.ref }}
+  group: glrchain-ci-${ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test-and-build:
+  api-tests-and-migrations:
+    name: API tests and PostgreSQL migrations
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     services:
       postgres:
         image: postgis/postgis:15-3.3
@@ -35,13 +42,13 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/glrchain
       SECRET_KEY: ci-only-glrchain-key-not-for-deployment-001122334455
       LOG_LEVEL: WARNING
-
+      APP_ENV: test
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.11"
           cache: pip
@@ -52,19 +59,119 @@ jobs:
       - name: Install API and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          python -m pip install -r requirements-dev.txt
 
-      - name: Compile application
+      - name: Check dependency consistency
+        run: python -m pip check
+
+      - name: Compile application and pipeline
         run: python -m compileall -q app pipeline
 
-      - name: Lint application and tests
+      - name: Lint application, pipeline and tests
         run: ruff check app pipeline tests
 
-      - name: Apply migrations against PostGIS/PostgreSQL
+      - name: Apply all migrations to an empty PostgreSQL/PostGIS database
         run: alembic upgrade head
 
-      - name: Run API security and persistence tests
-        run: python -m pytest -q
+      - name: Verify migration head
+        run: alembic current
+
+      - name: Run API, persistence, security and geospatial tests
+        run: python -m pytest -q --strict-config
 
       - name: Build API container
-        run: docker build --tag glrchain-backend:ci .
+        run: docker build --pull --tag glrchain-backend:ci .
+
+      - name: Scan API container for high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          image-ref: glrchain-backend:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+  dependency-audit:
+    name: Dependency vulnerability audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        requirements-file:
+          - requirements.txt
+          - requirements-dev.txt
+          - requirements-worker.txt
+          - requirements-ml.txt
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+
+      - name: Audit requirements
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit --requirement "${ matrix.requirements-file }}"
+
+  python-static-security:
+    name: Python static security analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+
+      - name: Install Bandit
+        run: python -m pip install --upgrade pip bandit
+
+      - name: Scan application and pipeline code
+        run: bandit --recursive app pipeline --severity-level medium --confidence-level medium
+
+  secret-scan:
+    name: Secret exposure scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Scan repository history for exposed secrets
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7
+        env:
+          GITHUB_TOKEN: ${ secrets.GITHUB_TOKEN }}
+
+  codeql:
+    name: CodeQL security analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: python
+          queries: security-extended,security-and-quality
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
