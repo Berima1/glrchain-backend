@@ -6,7 +6,7 @@ import firebase_admin
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth as firebase_auth
-from jose import JWTError, jwt
+import jwt
 from passlib.context import CryptContext
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -257,7 +257,7 @@ async def get_current_user(
         payload = jwt.decode(credentials.credentials, _jwt_secret(), algorithms=[JWT_ALGORITHM])
         subject = payload.get("sub")
         user_id = int(subject)
-    except (JWTError, TypeError, ValueError):
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise unauthorized
 
     user = await db.scalar(select(User).where(User.id == user_id))
