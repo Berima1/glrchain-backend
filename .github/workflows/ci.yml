@@ -81,11 +81,15 @@ jobs:
       - name: Build API container
         run: docker build --pull --tag glrchain-backend:ci .
 
-      - name: Inspect setuptools distributions in the built image
+      - name: Verify only patched setuptools metadata remains
         shell: bash
         run: |
+          docker run --rm --entrypoint python glrchain-backend:ci -c \
+            'from importlib.metadata import version; from packaging.version import Version; assert Version(version("setuptools")) >= Version("78.1.1")'
           docker run --rm --entrypoint sh glrchain-backend:ci -c \
-            'find / -type d \( -iname "setuptools*.dist-info" -o -iname "setuptools*.egg-info" \) -not -path "/proc/*" -not -path "/sys/*" -not -path "/dev/*" -print 2>/dev/null || true'
+            'test -z "$(find /usr/local/lib/python3.11/ensurepip/_bundled -maxdepth 1 -type f -name "setuptools-*.whl" -print -quit 2>/dev/null)"'
+          docker run --rm --entrypoint sh glrchain-backend:ci -c \
+            'find / -type f \( -iname "setuptools-*.whl" -o -iname "setuptools-*.egg" \) -not -path "/proc/*" -not -path "/sys/*" -not -path "/dev/*" -print 2>/dev/null'
           docker run --rm --entrypoint python glrchain-backend:ci -c \
             'import importlib.metadata as m; print([(d.version, str(getattr(d, "_path", ""))) for d in m.distributions() if (d.metadata.get("Name") or "").lower() == "setuptools"])'
 
