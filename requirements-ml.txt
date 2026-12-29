@@ -1,9 +1,7 @@
+# Current offline geospatial screening uses rasterio/numpy/scipy only.
+# Deep-learning frameworks and image-augmentation libraries are intentionally
+# omitted until a real model implementation imports them and passes CI/security review.
 -r requirements-worker.txt
 numpy>=1.26,<3.0
 rasterio>=1.3,<2.0
-torch>=2.3
-torchvision
-segmentation-models-pytorch
-albumentations
 scipy>=1.11,<2.0
-Pillow>=13.1.0,<14.0
