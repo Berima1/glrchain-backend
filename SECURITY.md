@@ -42,6 +42,16 @@ Do not test against real government systems, real reports, or infrastructure wit
 - Keep production deployment credentials out of pull-request builds. Require protected branches and explicit release approval.
 - Apply database migrations as a reviewed release operation, not during container image build.
 
+## CI and source-control controls
+
+- Pull requests to every base branch must run the full CI workflow, including the stacked-PR case.
+- Dependency advisories, Bandit, Gitleaks, CodeQL and high/critical Trivy container findings are blocking CI signals until they are investigated and resolved or formally risk-accepted.
+- Gitleaks scans full Git history; if a real credential is discovered, revoke it and investigate before considering history rewriting.
+- Third-party workflow actions are pinned to full commit SHAs and should be updated only after release/permission review.
+- The aggregate `required-quality-gates` check is the stable check intended for branch protection on `main`.
+- Do not merge from a stale green run. CI evidence must match the exact current PR head SHA.
+- See [CI and Review Workflow](docs/CI_AND_REVIEW_WORKFLOW.md) for the audit, fix, verify, confirm and merge sequence.
+
 ## Detection and blockchain claims
 
 - Satellite change alerts are candidate observations, not legal conclusions; require human review and preserve uncertainty/provenance.
