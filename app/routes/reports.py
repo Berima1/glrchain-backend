@@ -371,12 +371,12 @@ async def download_evidence(
     try:
         data = await asyncio.to_thread(_download_gcs, bucket_name, evidence.object_name)
     except Exception:
-        logger.exception("Failed to retrieve evidence id=%s.", evidence_id)
+        logger.exception("Failed to retrieve evidence object from private storage.")
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Evidence storage is unavailable.")
 
     actual_digest = hashlib.sha256(data).hexdigest()
     if not hmac.compare_digest(actual_digest, evidence.sha256):
-        logger.critical("Evidence integrity check failed for evidence id=%s.", evidence_id)
+        logger.critical("Evidence integrity check failed for a stored evidence object.")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Evidence integrity verification failed.")
 
     await append_audit_event(

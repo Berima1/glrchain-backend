@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import os
 import sqlite3
 from uuid import uuid4
@@ -208,7 +209,9 @@ def test_database_url_configuration_fails_closed_in_production() -> None:
 
 
 def test_private_evidence_upload_and_download_verify_sha256(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     from app.routes import reports as reports_routes
 
@@ -265,6 +268,42 @@ def test_private_evidence_upload_and_download_verify_sha256(
     assert download.content == evidence_bytes
     assert download.headers["x-content-type-options"] == "nosniff"
     assert download.headers["cache-control"] == "private, no-store"
+
+    evidence_id = evidence["id"]
+
+    def failed_download(bucket, object_name):
+        raise RuntimeError("synthetic storage failure")
+
+    monkeypatch.setattr(reports_routes, "_download_gcs", failed_download)
+    with caplog.at_level(logging.ERROR, logger="glrchain.reports"):
+        unavailable = client.get(f"/evidence/{evidence_id}/content", headers=headers)
+    assert unavailable.status_code == 503
+    error_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "glrchain.reports"
+    ]
+    assert error_messages == ["Failed to retrieve evidence object from private storage."]
+    assert evidence_id not in "\\n".join(error_messages)
+
+    caplog.clear()
+
+    def tampered_download(bucket, object_name):
+        return evidence_bytes + b"tampered"
+
+    monkeypatch.setattr(reports_routes, "_download_gcs", tampered_download)
+    with caplog.at_level(logging.CRITICAL, logger="glrchain.reports"):
+        mismatch = client.get(f"/evidence/{evidence_id}/content", headers=headers)
+    assert mismatch.status_code == 409
+    critical_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "glrchain.reports"
+    ]
+    assert critical_messages == [
+        "Evidence integrity check failed for a stored evidence object."
+    ]
+    assert evidence_id not in "\\n".join(critical_messages)
 
     _other_user, other_token = _create_account(client)
     denied = client.get(

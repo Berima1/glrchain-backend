@@ -124,3 +124,25 @@ These are design and governance artefacts, not evidence that GCP resources, the 
 - The complete workflow must run against the new exact PR #1 head SHA. The provenance step must confirm whether the embedded BOM contains the stale setuptools component, the Trivy report must be inspected for remaining HIGH/CRITICAL findings, and `required-quality-gates` must succeed before this issue can be closed.
 - Existing unresolved CodeQL review threads in `app/routes/reports.py` remain separate review findings and still require inspection/resolution.
 - No merge, deployment, billing change, or production data operation was performed.
+
+
+## 2026-12-31 — Trivy verification follow-up and CodeQL log-injection fixes
+
+### Exact CI result at the preceding head
+
+- Workflow run [52962089181](https://github.com/Berima1/glrchain-backend/actions/runs/52962089181) completed successfully on `baea543014868af304aca94b9fae47d32e428185`; all eight validation jobs and `required-quality-gates` passed.
+- Its Trivy report contained zero HIGH/CRITICAL findings after the narrowly scoped `skip-files` input was applied. The prior setuptools finding no longer appeared, while the installed distribution assertion still reported setuptools `84.2.1`.
+- The run log review caught that the new pip-BOM provenance diagnostic invoked Docker without `-i`; its script was echoed in the log but stdin was not actually passed to Python. This was a verification defect in the diagnostic, not a scanner bypass. The next commit corrects it with `docker run -i`; the provenance output must be inspected in the next run before confirming the exact embedded component inventory.
+
+### CodeQL log-injection findings
+
+- Reviewed the two unresolved CodeQL review threads in `app/routes/reports.py` for the evidence download route.
+- Both findings traced to the route's caller-supplied `evidence_id` being interpolated into the storage-failure and evidence-integrity log messages.
+- Replaced those messages with fixed text that does not include the request parameter or another user-controlled value.
+- Extended the existing private-evidence API test to exercise storage failure and SHA-256 mismatch paths, asserting the log messages are constant and do not contain the evidence identifier.
+
+### Current status
+
+- The changes above are committed for verification on the new PR #1 head. The full CI workflow, including CodeQL and the aggregate `required-quality-gates`, must pass again on that exact new SHA.
+- Current GitHub branch metadata reports `main` as unprotected, with required status-check enforcement off and no required contexts configured. The repository owner must configure and verify branch protection before merge consideration.
+- PR #2 remains stacked against the foundation branch and must be reconciled to the final reviewed foundation head before it can be validated. No merge, deployment, billing change, or production data operation was performed.

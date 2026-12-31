@@ -67,7 +67,7 @@ Do not add a broad test-path or generic-rule allowlist. If a future finding may 
 
 ## Recommended protection for `main`
 
-The repository's GitHub Rulesets listing was empty when checked on 2026-12-29. The connected integration could not read classic branch protection settings, so whether classic protection is already configured remains **unverified**.
+The repository's GitHub Rulesets listing was empty when checked on 2026-12-29. A subsequent live GitHub branch lookup on 2026-12-31 reported `protected: false`, protection disabled, required-status enforcement off, and no required check contexts. Branch protection for `main` is therefore **not enabled in the current GitHub branch metadata**. The repository owner must configure and verify a ruleset or classic branch protection before merge consideration.
 
 The repository owner should inspect **Settings → Rules → Rulesets** (or **Settings → Branches** for classic protection) and apply a ruleset targeting `main`:
 

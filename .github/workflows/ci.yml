@@ -96,7 +96,7 @@ jobs:
       - name: Record pip embedded SBOM provenance
         shell: bash
         run: |
-          docker run --rm --entrypoint python glrchain-backend:ci - <<'PY'
+          docker run --rm -i --entrypoint python glrchain-backend:ci - <<'PY'
           import json
           import sysconfig
           from pathlib import Path
