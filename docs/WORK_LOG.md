@@ -161,3 +161,20 @@ These are design and governance artefacts, not evidence that GCP resources, the 
 - Added tests proving production refuses schema auto-creation and SQLite database configuration.
 - Added a test that removes the audit head and confirms verification fails closed, then restores the head in a `finally` block so later tests remain isolated.
 - Full PR CI and the aggregate `required-quality-gates` must pass on the new exact head before these fixes are considered verified.
+
+
+## 2026-12-31 — Deployment workflow supply-chain and gate review
+
+### Corrections
+
+- Pinned the Cloud Run workflow's `actions/checkout`, Google OIDC auth and Google Cloud SDK setup references to full commit SHAs corresponding to their reviewed release tags.
+- The prior Render workflow referenced `render-examples/action-deploy@v1`; a live lookup of that public repository and ref returned 404, so its action provenance could not be verified. Replaced that dependency with Render's documented HTTPS API `POST /v1/services/{serviceId}/deploys`, sending the current `GITHUB_SHA` and no-cache-clear setting. This keeps the workflow's scope limited to the selected commit and removes that unverifiable third-party action.
+- Added the `production` GitHub Environment and explicit secret checks to the Render workflow. The repository owner must configure required reviewers on that environment; the YAML reference alone does not prove an approval rule is active.
+- Both deploy workflows remain manual-dispatch-only, gated to `main` and an explicit boolean confirmation. Neither workflow was dispatched. The Render request is based on the official API reference: https://api-docs.render.com/reference/create-deploy.
+
+### Verification state
+
+- The preceding full CI run [52962780128](https://github.com/Berima1/glrchain-backend/actions/runs/52962780128) completed successfully on exact SHA `c3ffe5ea0d36bd6719b67ea0a90e63138ec8604a`, including all eight jobs and `required-quality-gates`.
+- The pip-BOM diagnostic now actually executed and reported `/usr/local/lib/python3.11/site-packages/pip/_vendor/bom.cdx.json` containing the stale `setuptools@70.3.0` component. The installed setuptools distribution was `84.2.1`; the Trivy gate reported zero HIGH/CRITICAL findings with only that exact BOM file skipped.
+- The two CodeQL log-injection review conversations were made outdated by the code fix and were then resolved after CodeQL and regression tests passed.
+- This deployment-workflow/documentation commit requires a new complete CI run on its own exact head SHA. No merge, deploy, billing change, or production data operation was performed.

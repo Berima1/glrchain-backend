@@ -16,20 +16,35 @@ jobs:
   deploy:
     if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_deploy == true }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # Configure required reviewers on the GitHub production environment before use.
+    environment: production
     steps:
-      - name: Check out main
-        uses: actions/checkout@v4
-
       - name: Verify deployment secrets exist
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+        shell: bash
         run: |
-          test -n "$RENDER_API_KEY" || { echo "Missing RENDER_API_KEY; deployment stopped."; exit 1; }
-          test -n "$RENDER_SERVICE_ID" || { echo "Missing RENDER_SERVICE_ID; deployment stopped."; exit 1; }
+          set -euo pipefail
+          test -n "$RENDER_API_KEY" || { echo "::error::Missing RENDER_API_KEY; deployment stopped."; exit 1; }
+          test -n "$RENDER_SERVICE_ID" || { echo "::error::Missing RENDER_SERVICE_ID; deployment stopped."; exit 1; }
 
-      - name: Deploy to Render
-        uses: render-examples/action-deploy@v1
-        with:
-          api_key: ${{ secrets.RENDER_API_KEY }}
-          service_id: ${{ secrets.RENDER_SERVICE_ID }}
+      - name: Trigger Render deployment for this commit
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(curl --fail-with-body --silent --show-error --request POST \
+            --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+            --header "Authorization: Bearer ${RENDER_API_KEY}" \
+            --header "Accept: application/json" \
+            --header "Content-Type: application/json" \
+            --data "{\"commitId\":\"$GITHUB_SHA\",\"clearCache\":\"do_not_clear\"}")"
+          deploy_id="$(printf '%s' "$response" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+          test -n "$deploy_id"
+          echo "Render accepted deployment $deploy_id for commit $GITHUB_SHA."
