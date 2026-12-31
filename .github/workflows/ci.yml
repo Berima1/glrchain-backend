@@ -93,6 +93,31 @@ jobs:
           docker run --rm --entrypoint python glrchain-backend:ci -c \
             'import importlib.metadata as m; print([(d.version, str(getattr(d, "_path", ""))) for d in m.distributions() if (d.metadata.get("Name") or "").lower() == "setuptools"])'
 
+      - name: Record pip embedded SBOM provenance
+        shell: bash
+        run: |
+          docker run --rm --entrypoint python glrchain-backend:ci - <<'PY'
+          import json
+          import sysconfig
+          from pathlib import Path
+
+          sbom_path = Path(sysconfig.get_paths()["purelib"]) / "pip" / "_vendor" / "bom.cdx.json"
+          if not sbom_path.is_file():
+              print(f"No embedded pip vendor SBOM found at {sbom_path}; skip-files remains harmless.")
+          else:
+              document = json.loads(sbom_path.read_text(encoding="utf-8"))
+              components = [
+                  {
+                      "name": component.get("name"),
+                      "version": component.get("version"),
+                      "purl": component.get("purl"),
+                  }
+                  for component in document.get("components", [])
+                  if (component.get("name") or "").lower() == "setuptools"
+              ]
+              print(json.dumps({"sbom_path": str(sbom_path), "setuptools_components": components}, sort_keys=True))
+          PY
+
       - name: Scan API container vulnerability inventory
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
@@ -103,6 +128,9 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           severity: HIGH,CRITICAL
+          # pip's bundled BOM lists build-time/vendor metadata, not installed runtime packages.
+          # Exclude only this file; keep scanning all other image package metadata.
+          skip-files: "**/pip/_vendor/bom.cdx.json"
 
       - name: Block on HIGH or CRITICAL container vulnerabilities
         shell: bash

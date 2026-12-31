@@ -102,3 +102,25 @@ These are design and governance artefacts, not evidence that GCP resources, the 
 - The new scanners and container scan have not yet been evaluated against the new workflow. Their results must be inspected individually, findings fixed rather than suppressed, and the full workflow rerun against the final head SHA.
 - The Firestore architecture PR is stacked on this foundation branch; it must receive CI from the new no-base-filter PR workflow after its head is updated and checks are confirmed.
 - No merge to `main`, deployment, billing upgrade, Firestore data write, or migration cutover was performed.
+
+
+## 2026-12-31 — Trivy pip-embedded SBOM finding
+
+### Finding and evidence
+
+- Rechecked PR #1 head `1fb20d42047251e49c8cba9953782446e0433274` and workflow run [52516633015](https://github.com/Berima1/glrchain-backend/actions/runs/52516633015).
+- API tests, Ruff, PostgreSQL/PostGIS migrations, migration-head verification, Docker build, and the patched installed-setuptools/ensurepip assertions passed. The Trivy HIGH/CRITICAL gate failed, so `required-quality-gates` correctly failed.
+- Trivy 0.69.3 reported `setuptools 70.3.0` / `CVE-2025-47273` while the image assertion confirmed the installed distribution was at least `78.1.1` (the prior scan log showed `84.2.1`). The scanner log emitted its warning that a third-party SBOM may lead to inaccurate vulnerability detection. The JSON-derived diagnostic did not include a source `PkgPath`; its fallback printed the package identifier.
+- This matches the documented Trivy behaviour where pip's embedded `pip/_vendor/bom.cdx.json` (a BOM for pip's own build-time/vendored components) is interpreted as an inventory of packages installed in the target image. The file is not the installed distribution metadata for setuptools.
+
+### Narrow correction
+
+- Added a CI provenance step that reports the setuptools component(s) and exact path from pip's embedded BOM when that file exists.
+- Configured the pinned Trivy Action's supported `skip-files` input for exactly `**/pip/_vendor/bom.cdx.json`. This excludes that embedded inventory file from Trivy file discovery; it does not ignore setuptools, the CVE, Python package scanning, OS package scanning, or any other image file.
+- No Trivy scanner was disabled, no severity threshold was lowered, and no package-wide or CVE-wide ignore rule was added. The installed setuptools version and obsolete ensurepip wheel assertions remain in place.
+
+### Verification pending
+
+- The complete workflow must run against the new exact PR #1 head SHA. The provenance step must confirm whether the embedded BOM contains the stale setuptools component, the Trivy report must be inspected for remaining HIGH/CRITICAL findings, and `required-quality-gates` must succeed before this issue can be closed.
+- Existing unresolved CodeQL review threads in `app/routes/reports.py` remain separate review findings and still require inspection/resolution.
+- No merge, deployment, billing change, or production data operation was performed.
