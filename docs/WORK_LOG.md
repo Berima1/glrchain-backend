@@ -146,3 +146,18 @@ These are design and governance artefacts, not evidence that GCP resources, the 
 - The changes above are committed for verification on the new PR #1 head. The full CI workflow, including CodeQL and the aggregate `required-quality-gates`, must pass again on that exact new SHA.
 - Current GitHub branch metadata reports `main` as unprotected, with required status-check enforcement off and no required contexts configured. The repository owner must configure and verify branch protection before merge consideration.
 - PR #2 remains stacked against the foundation branch and must be reconciled to the final reviewed foundation head before it can be validated. No merge, deployment, billing change, or production data operation was performed.
+
+
+## 2026-12-31 — Production startup and audit-verification hardening
+
+### Additional audit findings and corrections
+
+- Production configuration allowed `GLRCHAIN_CREATE_SCHEMA_ON_STARTUP=true` to invoke SQLAlchemy `create_all`, despite the deployment contract requiring reviewed Alembic migrations. Production startup now rejects this flag; local/test schema creation remains available.
+- Production database configuration required a URL but did not reject an explicitly configured SQLite URL. Production now requires PostgreSQL through the asynchronous `asyncpg` driver; SQLite remains available for development and tests.
+- Audit-chain verification previously read the full event list and then the singleton head without locking the head. Under PostgreSQL READ COMMITTED, a concurrent append could commit between those statements and make verification compare different committed states. Verification now acquires a shared row lock on the head before reading events; normal appends acquire an exclusive row lock on the same head, preventing that read/write race. Missing head state now returns `audit_head_missing` even when the event list is empty.
+
+### Regression coverage
+
+- Added tests proving production refuses schema auto-creation and SQLite database configuration.
+- Added a test that removes the audit head and confirms verification fails closed, then restores the head in a `finally` block so later tests remain isolated.
+- Full PR CI and the aggregate `required-quality-gates` must pass on the new exact head before these fixes are considered verified.

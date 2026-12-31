@@ -126,6 +126,12 @@ async def append_audit_event(
 
 
 async def verify_audit_chain(db: AsyncSession) -> dict[str, Any]:
+    # Hold a shared lock on the singleton head while reading the chain. PostgreSQL
+    # appends take FOR UPDATE on this row, so verification cannot observe an event
+    # list and head value from different committed states.
+    head = await db.scalar(
+        select(AuditHead).where(AuditHead.id == 1).with_for_update(read=True)
+    )
     events = (
         await db.scalars(select(AuditEvent).order_by(AuditEvent.sequence.asc()))
     ).all()
@@ -161,15 +167,21 @@ async def verify_audit_chain(db: AsyncSession) -> dict[str, Any]:
             }
         expected_previous = event.event_hash
 
-    head = await db.scalar(select(AuditHead).where(AuditHead.id == 1))
-    if events and (head is None or head.last_hash != expected_previous):
+    if head is None:
+        return {
+            "valid": False,
+            "events_checked": len(events),
+            "first_invalid_sequence": None,
+            "reason": "audit_head_missing",
+        }
+    if events and head.last_hash != expected_previous:
         return {
             "valid": False,
             "events_checked": len(events),
             "first_invalid_sequence": None,
             "reason": "audit_head_mismatch",
         }
-    if not events and head is not None and head.last_hash != ZERO_HASH:
+    if not events and head.last_hash != ZERO_HASH:
         return {
             "valid": False,
             "events_checked": 0,

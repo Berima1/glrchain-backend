@@ -20,6 +20,11 @@ def validate_production_configuration() -> None:
     if app_env not in {"prod", "production"}:
         return
 
+    if os.getenv("GLRCHAIN_CREATE_SCHEMA_ON_STARTUP", "false").strip().lower() == "true":
+        raise RuntimeError(
+            "GLRCHAIN_CREATE_SCHEMA_ON_STARTUP is forbidden in production; apply reviewed Alembic migrations instead."
+        )
+
     jwt_secret = os.getenv("SECRET_KEY")
     if not jwt_secret or len(jwt_secret) < 32:
         raise RuntimeError("Production requires a persistent SECRET_KEY of at least 32 characters.")

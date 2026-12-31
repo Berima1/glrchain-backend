@@ -27,7 +27,13 @@ def database_url_from_env(env: Mapping[str, str] | None = None) -> str:
 
     if not configured_url:
         return "sqlite+aiosqlite:///./glrchain.db"
-    return normalize_database_url(configured_url)
+
+    normalized_url = normalize_database_url(configured_url)
+    if app_env in {"prod", "production"} and not normalized_url.startswith("postgresql+asyncpg://"):
+        raise RuntimeError(
+            "DATABASE_URL must use PostgreSQL with the asyncpg driver when APP_ENV is production."
+        )
+    return normalized_url
 
 
 DATABASE_URL = database_url_from_env()

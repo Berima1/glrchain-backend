@@ -14,7 +14,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./glrchain_test.db")
 
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import app, validate_production_configuration
 from app.database import database_url_from_env, normalize_database_url
 
 
@@ -59,6 +59,53 @@ def _set_database_role(username: str, role: str) -> None:
         with psycopg2.connect(sync_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute("UPDATE users SET role = %s WHERE username = %s", (role, username))
+
+
+def _delete_audit_head() -> None:
+    url = os.environ["DATABASE_URL"]
+    if url.startswith("sqlite+aiosqlite:///"):
+        path = url.split("sqlite+aiosqlite:///", 1)[1]
+        with sqlite3.connect(path) as connection:
+            connection.execute("DELETE FROM audit_heads WHERE id = 1")
+    else:
+        import psycopg2
+
+        sync_url = url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        with psycopg2.connect(sync_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("DELETE FROM audit_heads WHERE id = 1")
+
+
+def _restore_audit_head_from_latest_event() -> None:
+    url = os.environ["DATABASE_URL"]
+    if url.startswith("sqlite+aiosqlite:///"):
+        path = url.split("sqlite+aiosqlite:///", 1)[1]
+        with sqlite3.connect(path) as connection:
+            row = connection.execute(
+                "SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1"
+            ).fetchone()
+            last_hash = row[0] if row else "0" * 64
+            connection.execute(
+                "INSERT INTO audit_heads (id, last_hash) VALUES (1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET last_hash = excluded.last_hash",
+                (last_hash,),
+            )
+    else:
+        import psycopg2
+
+        sync_url = url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        with psycopg2.connect(sync_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1"
+                )
+                row = cursor.fetchone()
+                last_hash = row[0] if row else "0" * 64
+                cursor.execute(
+                    "INSERT INTO audit_heads (id, last_hash) VALUES (1, %s) "
+                    "ON CONFLICT(id) DO UPDATE SET last_hash = EXCLUDED.last_hash",
+                    (last_hash,),
+                )
 
 
 def _tamper_first_audit_event() -> None:
@@ -203,9 +250,24 @@ def test_evidence_upload_fails_closed_without_private_bucket(
 def test_database_url_configuration_fails_closed_in_production() -> None:
     with pytest.raises(RuntimeError, match="DATABASE_URL is required"):
         database_url_from_env({"APP_ENV": "production"})
+    with pytest.raises(RuntimeError, match="PostgreSQL with the asyncpg driver"):
+        database_url_from_env(
+            {"APP_ENV": "production", "DATABASE_URL": "sqlite+aiosqlite:///./glrchain.db"}
+        )
+    production_url = database_url_from_env(
+        {"APP_ENV": "production", "DATABASE_URL": "postgresql://user:pass@host/db"}
+    )
+    assert production_url.startswith("postgresql+asyncpg://")
     assert database_url_from_env({"APP_ENV": "test"}).startswith("sqlite+aiosqlite:///")
     assert normalize_database_url("postgres://user:pass@host/db").startswith("postgresql+asyncpg://")
     assert normalize_database_url("postgresql://user:pass@host/db").startswith("postgresql+asyncpg://")
+
+
+def test_production_refuses_schema_autocreation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("GLRCHAIN_CREATE_SCHEMA_ON_STARTUP", "true")
+    with pytest.raises(RuntimeError, match="apply reviewed Alembic migrations"):
+        validate_production_configuration()
 
 
 def test_private_evidence_upload_and_download_verify_sha256(
@@ -339,6 +401,21 @@ def test_audit_chain_is_verified_and_visible_only_to_privileged_users(client: Te
     assert "user.registered" in actions
     assert "auth.login_succeeded" in actions
     assert "report.created" in actions
+
+
+def test_audit_verification_fails_when_singleton_head_is_missing(
+    client: TestClient,
+) -> None:
+    username, token = _create_account(client)
+    _set_database_role(username, "admin")
+    _delete_audit_head()
+    try:
+        verification = client.get("/admin/audit/verify", headers=_headers(token))
+        assert verification.status_code == 200, verification.text
+        assert verification.json()["valid"] is False
+        assert verification.json()["reason"] == "audit_head_missing"
+    finally:
+        _restore_audit_head_from_latest_event()
 
 
 def test_z_audit_chain_detects_modified_event_data(client: TestClient) -> None:
