@@ -1,14 +1,28 @@
-name: CI - Test & Lint & Build
+name: GLRChain CI and Security Gates
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  # No base-branch filter: stacked PRs must receive the same checks.
   pull_request:
-    branches: [ main ]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Isolate each commit's check run. A cancelled dependency resolver can take
+# time to exit; it must not keep a newer PR head stuck in the same pending group.
+concurrency:
+  group: glrchain-ci-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
-  test-and-build:
+  api-tests-and-migrations:
+    name: API tests and PostgreSQL migrations
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgis/postgis:15-3.3
@@ -19,36 +33,290 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U postgres -d glrchain"
           --health-interval 10s
           --health-timeout 5s
-          --health-retries 5
-
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/glrchain
+      SECRET_KEY: ci-only-glrchain-key-not-for-deployment-001122334455
+      LOG_LEVEL: WARNING
+      APP_ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: 3.11
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: Install dependencies
+      - name: Install API and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
 
-      - name: Run lint (non-fatal)
+      - name: Check dependency consistency
+        run: python -m pip check
+
+      - name: Compile application and pipeline
+        run: python -m compileall -q app pipeline
+
+      - name: Lint application, pipeline and tests
+        run: ruff check app pipeline tests
+
+      - name: Apply all migrations to an empty PostgreSQL/PostGIS database
+        run: alembic upgrade head
+
+      - name: Verify migration head
+        run: alembic current
+
+      - name: Run API, persistence, security and geospatial tests
+        run: python -m pytest -q --strict-config
+
+      - name: Build API container
+        run: docker build --pull --tag glrchain-backend:ci .
+
+      - name: Verify only patched setuptools metadata remains
+        shell: bash
         run: |
-          pip install flake8 || true
-          flake8 || true
+          docker run --rm --entrypoint python glrchain-backend:ci -c \
+            'from importlib.metadata import version; from packaging.version import Version; assert Version(version("setuptools")) >= Version("78.1.1")'
+          docker run --rm --entrypoint sh glrchain-backend:ci -c \
+            'test -z "$(find /usr/local/lib/python3.11/ensurepip/_bundled -maxdepth 1 -type f -name "setuptools-*.whl" -print -quit 2>/dev/null)"'
+          docker run --rm --entrypoint sh glrchain-backend:ci -c \
+            'find / -type f \( -iname "setuptools-*.whl" -o -iname "setuptools-*.egg" \) -not -path "/proc/*" -not -path "/sys/*" -not -path "/dev/*" -print 2>/dev/null'
+          docker run --rm --entrypoint python glrchain-backend:ci -c \
+            'import importlib.metadata as m; print([(d.version, str(getattr(d, "_path", ""))) for d in m.distributions() if (d.metadata.get("Name") or "").lower() == "setuptools"])'
 
-      - name: Run tests (placeholder)
+      - name: Record pip embedded SBOM provenance
+        shell: bash
         run: |
-          echo "No tests configured — add tests to run here"
+          docker run --rm -i --entrypoint python glrchain-backend:ci - <<'PY'
+          import json
+          import sysconfig
+          from pathlib import Path
 
-      - name: Build Docker image (CI only, not pushed)
-        uses: docker/build-push-action@v4
+          sbom_path = Path(sysconfig.get_paths()["purelib"]) / "pip" / "_vendor" / "bom.cdx.json"
+          if not sbom_path.is_file():
+              print(f"No embedded pip vendor SBOM found at {sbom_path}; skip-files remains harmless.")
+          else:
+              document = json.loads(sbom_path.read_text(encoding="utf-8"))
+              components = [
+                  {
+                      "name": component.get("name"),
+                      "version": component.get("version"),
+                      "purl": component.get("purl"),
+                  }
+                  for component in document.get("components", [])
+                  if (component.get("name") or "").lower() == "setuptools"
+              ]
+              print(json.dumps({"sbom_path": str(sbom_path), "setuptools_components": components}, sort_keys=True))
+          PY
+
+      - name: Scan API container vulnerability inventory
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
-          context: .
-          push: false
-          tags: glrchain/backend:ci-${{ github.sha }}
+          image-ref: glrchain-backend:ci
+          format: json
+          output: trivy-results.json
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          # pip's bundled BOM lists build-time/vendor metadata, not installed runtime packages.
+          # Exclude only this file; keep scanning all other image package metadata.
+          skip-files: "**/pip/_vendor/bom.cdx.json"
+
+      - name: Block on HIGH or CRITICAL container vulnerabilities
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report = json.loads(Path("trivy-results.json").read_text(encoding="utf-8"))
+          findings = []
+          for result in report.get("Results", []):
+              for item in result.get("Vulnerabilities") or []:
+                  severity = str(item.get("Severity", "UNKNOWN")).upper()
+                  if severity in {"HIGH", "CRITICAL"}:
+                      findings.append({
+                          "target": result.get("Target"),
+                          "type": result.get("Type"),
+                          "package": item.get("PkgName"),
+                          "installed": item.get("InstalledVersion"),
+                          "fixed": item.get("FixedVersion"),
+                          "vulnerability": item.get("VulnerabilityID"),
+                          "path": item.get("PkgPath") or item.get("PkgID"),
+                          "package_identifier": item.get("PkgIdentifier"),
+                          "layer": item.get("Layer"),
+                          "severity": severity,
+                          "title": item.get("Title"),
+                      })
+
+          for finding in findings:
+              print(json.dumps(finding, sort_keys=True))
+          print(f"High/critical container findings: {len(findings)}")
+          sys.exit(1 if findings else 0)
+          PY
+
+  dependency-audit:
+    name: Dependency vulnerability audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        requirements-file:
+          - requirements.txt
+          - requirements-dev.txt
+          - requirements-worker.txt
+          - requirements-ml.txt
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+
+      - name: Audit requirements
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit --requirement "${{ matrix.requirements-file }}"
+
+  python-static-security:
+    name: Python static security analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+
+      - name: Install Bandit
+        run: python -m pip install --upgrade pip bandit
+
+      - name: Scan application and pipeline code
+        run: bandit --recursive app pipeline --severity-level medium --confidence-level medium
+
+  secret-scan:
+    name: Secret exposure scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.24.x"
+          cache: false
+
+      - name: Install open-source Gitleaks CLI
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Scan full repository history for exposed secrets
+        shell: bash
+        run: |
+          set +e
+          gitleaks git --redact --exit-code 1 \
+            --gitleaks-ignore-path .gitleaksignore \
+            --report-format json \
+            --report-path "$RUNNER_TEMP/gitleaks-report.json" \
+            --log-opts="--all" .
+          scan_status=$?
+          set -e
+
+          # Print only redacted finding metadata. Never print Match or Secret.
+          python - "$RUNNER_TEMP/gitleaks-report.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report_path = Path(sys.argv[1])
+          findings = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else []
+          safe_fields = (
+              "RuleID", "Description", "File", "SymlinkFile",
+              "StartLine", "EndLine", "Commit", "Author", "Email",
+              "Date", "Fingerprint", "Tags",
+          )
+          for finding in findings:
+              safe = {field: finding.get(field) for field in safe_fields if finding.get(field) is not None}
+              print(json.dumps(safe, sort_keys=True))
+          print(f"Redacted secret-scan findings: {len(findings)}")
+          PY
+
+          exit "$scan_status"
+
+  codeql:
+    name: CodeQL security analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: python
+          queries: security-extended,security-and-quality
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+
+
+  required-quality-gates:
+    name: required-quality-gates
+    if: ${{ always() }}
+    needs:
+      - api-tests-and-migrations
+      - dependency-audit
+      - python-static-security
+      - secret-scan
+      - codeql
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every validation and security job to succeed
+        shell: bash
+        env:
+          API_TESTS: ${{ needs.api-tests-and-migrations.result }}
+          DEPENDENCIES: ${{ needs.dependency-audit.result }}
+          BANDIT: ${{ needs.python-static-security.result }}
+          SECRETS: ${{ needs.secret-scan.result }}
+          CODEQL: ${{ needs.codeql.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for result in API_TESTS DEPENDENCIES BANDIT SECRETS CODEQL; do
+            value="${!result}"
+            echo "${result}: ${value}"
+            if [[ "${value}" != "success" ]]; then
+              failed=1
+            fi
+          done
+          exit "${failed}"

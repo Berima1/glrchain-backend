@@ -1,0 +1,4 @@
+# Exact, reviewed historical finding. The matching commit used this fixed password
+# only as a local FastAPI TestClient fixture. The current test generates a unique
+# runtime-only value; no third-party account or external service used this value.
+9bdfdc7e628b8f494d4f2785c3ba98793ba63802:tests/test_api.py:generic-api-key:20
